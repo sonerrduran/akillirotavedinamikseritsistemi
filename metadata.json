@@ -1,0 +1,7 @@
+{
+  "name": "AKILLI ROTA VE DİNAMİK ŞERİT SİSTEMİ",
+  "description": "Yapay zeka destekli akıllı rota planlama ve dinamik şerit yönetimi platformu.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
