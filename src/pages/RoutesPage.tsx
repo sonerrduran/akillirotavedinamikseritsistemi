@@ -24,23 +24,18 @@ export default function RoutesPage() {
   };
 
   useEffect(() => {
-    const fetchRoutes = async () => {
-      try {
-        const response = await fetch('/api/predict', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ hour: new Date().getHours(), dayOfWeek: new Date().getDay(), isSchoolOpen: true, isRainy: false, isEventDay: false, isWeekendTourism: false })
-        });
-        const data = await response.json();
-        setRoutes(data.routes || []);
-      } catch (error) {
-        console.error('Fetch error:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchRoutes();
+    // Local data - no API call needed for Vercel
+    const localRoutes: RouteSuggestion[] = [
+      { id: 'route_1', from: 'Orduevi', to: 'Erasta', path: [[41.6771, 26.5555], [41.6725, 26.5685], [41.6620, 26.5750]], distance: '2.4 km', duration: '8 dk', riskLevel: 'low' },
+      { id: 'route_2', from: 'Selimiye', to: 'Universite', path: [[41.6785, 26.5595], [41.6725, 26.5685], [41.6650, 26.5850], [41.6450, 26.6250]], distance: '5.1 km', duration: '12 dk', riskLevel: 'medium' },
+      { id: 'route_3', from: 'Kiyik', to: 'Tunca Koprusu', path: [[41.6820, 26.5650], [41.6785, 26.5595], [41.6771, 26.5555], [41.6700, 26.5500]], distance: '1.8 km', duration: '5 dk', riskLevel: 'low' },
+      { id: 'route_4', from: 'Kapikule Yolu', to: 'Orduevi', path: [[41.7150, 26.4950], [41.6950, 26.5250], [41.6771, 26.5555]], distance: '6.2 km', duration: '15 dk', riskLevel: 'low' },
+      { id: 'route_5', from: 'Karaagac', to: 'Valilik', path: [[41.6520, 26.5350], [41.6580, 26.5480], [41.6680, 26.5450], [41.6755, 26.5530]], distance: '3.2 km', duration: '10 dk', riskLevel: 'low' },
+      { id: 'route_6', from: 'Otogar', to: 'Belediye', path: [[41.6420, 26.6150], [41.6450, 26.6250], [41.6650, 26.5850], [41.6770, 26.5540]], distance: '7.5 km', duration: '18 dk', riskLevel: 'medium' }
+    ];
+    
+    setRoutes(localRoutes);
+    setLoading(false);
   }, []);
 
   if (loading) return (

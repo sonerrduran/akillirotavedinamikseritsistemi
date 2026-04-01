@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BrowserRouter as Router, Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import MapView from './components/MapView';
@@ -54,27 +54,115 @@ function MainApp() {
     }
   ];
 
-  useEffect(() => {
-    const fetchPredictions = async () => {
-      setLoading(true);
-      try {
-        const response = await fetch('/api/predict', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(params)
-        });
-        const data = await response.json();
-        setPredictions(data.predictions);
-        setRoutes(data.routes || []);
-      } catch (error) {
-        console.error('Prediction error:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
+  // In-memory store for manual lane overrides
+  const [activeLanesOverrides, setActiveLanesOverrides] = useState<Record<string, number>>({});
 
-    fetchPredictions();
-  }, [params]);
+  // Calculate predictions locally (no API needed for Vercel)
+  const calculatePredictions = useCallback((params: PredictionParams): { predictions: NodeTraffic[], routes: RouteSuggestion[] } => {
+    const { hour, dayOfWeek, isSchoolOpen, isRainy, isEventDay, isWeekendTourism } = params;
+
+    const predictions = EDİRNE_NODES.map(node => {
+      const nodeId = node.id;
+      let density = node.isCritical ? 45 : 30;
+
+      // 1. Time Factor (Rush Hours: 08:00-09:30 and 17:00-19:00)
+      const isRushHour = (hour >= 8 && hour < 10) || (hour >= 17 && hour < 19);
+      if (isRushHour) {
+        density += 30;
+        if (isSchoolOpen && (nodeId === 'eski_istanbul' || nodeId === 'aysekadin' || nodeId === 'universite')) {
+          density += 25;
+        }
+      }
+
+      // 2. Weather Factor (Rainy)
+      if (isRainy) {
+        density += 15;
+        if (nodeId.includes('koprusu') || nodeId === 'orduevi') {
+          density += 10;
+        }
+      }
+
+      // 3. Event Factor (Friday Market / Ulus)
+      if (isEventDay && dayOfWeek === 5) {
+        const marketHotspots = ['orduevi', 'selimiye', 'ali_pasa', 'saraclar', 'sabuni'];
+        if (marketHotspots.includes(nodeId)) {
+          density += 45;
+        }
+      }
+
+      // 4. Weekend Tourism Factor
+      if (isWeekendTourism && (dayOfWeek === 0 || dayOfWeek === 6)) {
+        const tourismHotspots = ['selimiye', 'meric_koprusu', 'tunca_koprusu', 'karaagac', 'saraclar', 'ali_pasa'];
+        if (tourismHotspots.includes(nodeId)) {
+          density += 40;
+        }
+        if (nodeId === 'kapikule_yolu' || nodeId === 'pazarkule') {
+          density += 25;
+        }
+      }
+
+      // 5. School Factor (Mid-day school traffic)
+      if (isSchoolOpen && !isRushHour && hour >= 15 && hour <= 16) {
+        if (nodeId === 'eski_istanbul' || nodeId === 'fatih') {
+          density += 30;
+        }
+      }
+
+      // 6. Lane Management Factor
+      const laneCount = node?.isCritical ? 4 : 3;
+      const currentActiveLanes = activeLanesOverrides[nodeId] !== undefined 
+        ? activeLanesOverrides[nodeId] 
+        : (density > 85 ? laneCount : (density > 60 ? Math.max(1, laneCount - 1) : 1));
+
+      const recommendedLanes = Math.ceil((density / 100) * laneCount) || 1;
+      if (currentActiveLanes < recommendedLanes) {
+        density += (recommendedLanes - currentActiveLanes) * 15;
+      } else if (currentActiveLanes > recommendedLanes) {
+        density -= (currentActiveLanes - recommendedLanes) * 10;
+      }
+
+      density = Math.max(5, Math.min(Math.round(density), 100));
+      
+      let status: 'low' | 'medium' | 'high' = 'low';
+      if (density > 70) status = 'high';
+      else if (density > 40) status = 'medium';
+
+      const riskScore = Math.min(Math.round(density * 0.8 + (isRainy ? 15 : 0) + (density > 70 ? 10 : 0)), 100);
+      const activeLanes = currentActiveLanes;
+        
+      let trend: 'up' | 'down' | 'stable' = 'stable';
+      if (isRushHour && hour < 9) trend = 'up';
+      else if (isRushHour && hour > 18) trend = 'down';
+      else if (density > 80) trend = 'up';
+      else if (density < 30) trend = 'down';
+
+      return { nodeId, density, status, riskScore, laneCount, activeLanes, trend };
+    });
+
+    const routes: RouteSuggestion[] = [
+      { id: 'route_1', from: 'Orduevi', to: 'Erasta', path: [[41.6771, 26.5555], [41.6725, 26.5685], [41.6620, 26.5750]], distance: '2.4 km', duration: '8 dk', riskLevel: 'low' },
+      { id: 'route_2', from: 'Selimiye', to: 'Universite', path: [[41.6785, 26.5595], [41.6725, 26.5685], [41.6650, 26.5850], [41.6450, 26.6250]], distance: '5.1 km', duration: '12 dk', riskLevel: 'medium' },
+      { id: 'route_3', from: 'Kiyik', to: 'Tunca Koprusu', path: [[41.6820, 26.5650], [41.6785, 26.5595], [41.6771, 26.5555], [41.6700, 26.5500]], distance: '1.8 km', duration: '5 dk', riskLevel: 'low' },
+      { id: 'route_4', from: 'Kapikule Yolu', to: 'Orduevi', path: [[41.7150, 26.4950], [41.6950, 26.5250], [41.6771, 26.5555]], distance: '6.2 km', duration: '15 dk', riskLevel: isWeekendTourism ? 'medium' : 'low' },
+      { id: 'route_5', from: 'Karaagac', to: 'Valilik', path: [[41.6520, 26.5350], [41.6580, 26.5480], [41.6680, 26.5450], [41.6755, 26.5530]], distance: '3.2 km', duration: '10 dk', riskLevel: 'low' },
+      { id: 'route_6', from: 'Otogar', to: 'Belediye', path: [[41.6420, 26.6150], [41.6450, 26.6250], [41.6650, 26.5850], [41.6770, 26.5540]], distance: '7.5 km', duration: '18 dk', riskLevel: 'medium' }
+    ];
+
+    return { predictions, routes };
+  }, [activeLanesOverrides]);
+
+  useEffect(() => {
+    setLoading(true);
+    // Simulate async calculation
+    const timer = setTimeout(() => {
+      const result = calculatePredictions(params);
+      setPredictions(result.predictions);
+      setRoutes(result.routes);
+      setLoading(false);
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [params, calculatePredictions]);
 
   const applyScenario = (scenario: any) => {
     setParams(scenario.params);

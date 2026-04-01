@@ -15,8 +15,8 @@ import {
   Minus,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { NodeTraffic, EDİRNE_NODES } from '../types';
-import { useEffect, useState } from 'react';
+import { NodeTraffic, EDİRNE_NODES, PredictionParams } from '../types';
+import { useEffect, useState, useCallback } from 'react';
 import { 
   BarChart, 
   Bar, 
@@ -34,44 +34,109 @@ import {
 export default function DashboardPage() {
   const [predictions, setPredictions] = useState<NodeTraffic[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeLanesOverrides, setActiveLanesOverrides] = useState<Record<string, number>>({});
 
-  const fetchData = async () => {
-    try {
-      const response = await fetch('/api/predict', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hour: new Date().getHours(), dayOfWeek: new Date().getDay(), isSchoolOpen: true, isRainy: false, isEventDay: false, isWeekendTourism: false })
-      });
-      const data = await response.json();
-      setPredictions(data.predictions);
-    } catch (error) {
-      console.error('Fetch error:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Calculate predictions locally (no API needed for Vercel)
+  const calculatePredictions = useCallback(() => {
+    const hour = new Date().getHours();
+    const dayOfWeek = new Date().getDay();
+    const isSchoolOpen = true;
+    const isRainy = false;
+    const isEventDay = false;
+    const isWeekendTourism = false;
+
+    const predictions = EDİRNE_NODES.map(node => {
+      const nodeId = node.id;
+      let density = node.isCritical ? 45 : 30;
+
+      const isRushHour = (hour >= 8 && hour < 10) || (hour >= 17 && hour < 19);
+      if (isRushHour) {
+        density += 30;
+        if (isSchoolOpen && (nodeId === 'eski_istanbul' || nodeId === 'aysekadin' || nodeId === 'universite')) {
+          density += 25;
+        }
+      }
+
+      if (isRainy) {
+        density += 15;
+        if (nodeId.includes('koprusu') || nodeId === 'orduevi') {
+          density += 10;
+        }
+      }
+
+      if (isEventDay && dayOfWeek === 5) {
+        const marketHotspots = ['orduevi', 'selimiye', 'ali_pasa', 'saraclar', 'sabuni'];
+        if (marketHotspots.includes(nodeId)) {
+          density += 45;
+        }
+      }
+
+      if (isWeekendTourism && (dayOfWeek === 0 || dayOfWeek === 6)) {
+        const tourismHotspots = ['selimiye', 'meric_koprusu', 'tunca_koprusu', 'karaagac', 'saraclar', 'ali_pasa'];
+        if (tourismHotspots.includes(nodeId)) {
+          density += 40;
+        }
+        if (nodeId === 'kapikule_yolu' || nodeId === 'pazarkule') {
+          density += 25;
+        }
+      }
+
+      if (isSchoolOpen && !isRushHour && hour >= 15 && hour <= 16) {
+        if (nodeId === 'eski_istanbul' || nodeId === 'fatih') {
+          density += 30;
+        }
+      }
+
+      const laneCount = node?.isCritical ? 4 : 3;
+      const currentActiveLanes = activeLanesOverrides[nodeId] !== undefined 
+        ? activeLanesOverrides[nodeId] 
+        : (density > 85 ? laneCount : (density > 60 ? Math.max(1, laneCount - 1) : 1));
+
+      const recommendedLanes = Math.ceil((density / 100) * laneCount) || 1;
+      if (currentActiveLanes < recommendedLanes) {
+        density += (recommendedLanes - currentActiveLanes) * 15;
+      } else if (currentActiveLanes > recommendedLanes) {
+        density -= (currentActiveLanes - recommendedLanes) * 10;
+      }
+
+      density = Math.max(5, Math.min(Math.round(density), 100));
+      
+      let status: 'low' | 'medium' | 'high' = 'low';
+      if (density > 70) status = 'high';
+      else if (density > 40) status = 'medium';
+
+      const riskScore = Math.min(Math.round(density * 0.8 + (isRainy ? 15 : 0) + (density > 70 ? 10 : 0)), 100);
+      const activeLanes = currentActiveLanes;
+        
+      let trend: 'up' | 'down' | 'stable' = 'stable';
+      if (isRushHour && hour < 9) trend = 'up';
+      else if (isRushHour && hour > 18) trend = 'down';
+      else if (density > 80) trend = 'up';
+      else if (density < 30) trend = 'down';
+
+      return { nodeId, density, status, riskScore, laneCount, activeLanes, trend };
+    });
+
+    setPredictions(predictions);
+  }, [activeLanesOverrides]);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    setLoading(true);
+    const timer = setTimeout(() => {
+      calculatePredictions();
+      setLoading(false);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [calculatePredictions]);
 
-  const handleLaneUpdate = async (nodeId: string, currentLanes: number, maxLanes: number, delta: number) => {
+  const handleLaneUpdate = (nodeId: string, currentLanes: number, maxLanes: number, delta: number) => {
     const newLanes = Math.max(1, Math.min(maxLanes, currentLanes + delta));
     if (newLanes === currentLanes) return;
 
-    try {
-      const response = await fetch('/api/update-lanes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nodeId, activeLanes: newLanes })
-      });
-      if (response.ok) {
-        // Refresh data to reflect changes
-        fetchData();
-      }
-    } catch (error) {
-      console.error('Lane update error:', error);
-    }
+    setActiveLanesOverrides(prev => ({
+      ...prev,
+      [nodeId]: newLanes
+    }));
   };
 
   const avgDensity = Math.round(predictions.reduce((acc, p) => acc + p.density, 0) / predictions.length) || 0;
